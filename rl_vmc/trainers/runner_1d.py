@@ -402,9 +402,23 @@ def run_experiment_1d(cfg: Experiment1DConfig) -> str:
                         "ESJD": float(jnp.mean(stats.esjd)),
                         "Proposed_Disp": float(jnp.mean(stats.proposed_disp)),
                         "RL_Reward": 0.0,
+                        "RL_Reward_Std": 0.0,
                         "RL_Exploit": 0.0,
+                        "RL_Exploit_Std": 0.0,
                         "RL_Entropy": 0.0,
+                        "RL_Entropy_Std": 0.0,
                         "RL_Explore": 0.0,
+                        "RL_Explore_Std": 0.0,
+                        "RL_ESJD_Raw": 0.0,
+                        "RL_ESJD_Raw_Std": 0.0,
+                        "RL_Conf_Raw": 0.0,
+                        "RL_Conf_Raw_Std": 0.0,
+                        "RL_Out_Raw": 0.0,
+                        "RL_Out_Raw_Std": 0.0,
+                        "RL_Confinement": 0.0,
+                        "RL_Outward": 0.0,
+                        "Actor_Sigma_Mean": 0.0,
+                        "Actor_Mu_Abs_Mean": 0.0,
                         "Actor_Loss": 0.0,
                         "Critic_Loss": 0.0,
                     }
@@ -429,6 +443,15 @@ def run_experiment_1d(cfg: Experiment1DConfig) -> str:
         nonlocal key, state, params_actor, params_critic1, params_critic2, global_step
         if learner is None:
             return
+
+        use_best_ckpt = bool(getattr(cfg.rl, "rl_best_checkpoint", False))
+        best_actor_ema = -float("inf")
+        best_actor_params = None
+        best_actor_step = 0
+        ema_r_rl: float | None = None
+        ema_acc_rl: float | None = None
+        ckpt_warmup = max(200, min(1000, n_sweeps // 5))
+
         for sw in range(1, n_sweeps + 1):
             global_step += 1
             frac = sw / max(1, n_sweeps)
@@ -453,9 +476,23 @@ def run_experiment_1d(cfg: Experiment1DConfig) -> str:
                 params_actor = learner.get_actor_params()
                 params_critic1, params_critic2 = learner.get_critic_params()
                 r_mean = float(jnp.mean(rewards))
+                r_std = float(jnp.std(rewards))
                 r_exploit_val = float(jnp.mean(r_comp["r_exploit"]))
+                r_exploit_std = float(jnp.std(r_comp["r_exploit"]))
                 r_entropy_val = float(jnp.mean(r_comp["r_entropy"]))
+                r_entropy_std = float(jnp.std(r_comp["r_entropy"]))
                 r_explore_val = float(jnp.mean(r_comp["r_explore"]))
+                r_explore_std = float(jnp.std(r_comp["r_explore"]))
+                r_esjd_raw_val = float(jnp.mean(r_comp["r_esjd_raw"]))
+                r_esjd_raw_std = float(jnp.std(r_comp["r_esjd_raw"]))
+                r_conf_raw_val = float(jnp.mean(r_comp["r_conf_raw"]))
+                r_conf_raw_std = float(jnp.std(r_comp["r_conf_raw"]))
+                r_out_raw_val = float(jnp.mean(r_comp["r_out_raw"]))
+                r_out_raw_std = float(jnp.std(r_comp["r_out_raw"]))
+                r_conf_val = float(jnp.mean(r_comp["r_confinement"]))
+                r_out_val = float(jnp.mean(r_comp["r_outward"]))
+                actor_sig_val = float(jnp.mean(stats.actor_sigma))
+                actor_mu_val = float(jnp.mean(stats.actor_drift_mag))
                 acc_val = float(jnp.mean(stats.acceptance))
                 esjd_val = float(jnp.mean(stats.esjd))
                 pdisp_val = float(jnp.mean(stats.proposed_disp))
@@ -466,14 +503,40 @@ def run_experiment_1d(cfg: Experiment1DConfig) -> str:
                 state, upd = learner.update_on_policy(k_u, state, params_psi)
                 params_actor = learner.get_actor_params()
                 r_mean = upd["reward"]
+                r_std = 0.0
                 r_exploit_val = 0.0
+                r_exploit_std = 0.0
                 r_entropy_val = 0.0
+                r_entropy_std = 0.0
                 r_explore_val = 0.0
+                r_explore_std = 0.0
+                r_esjd_raw_val = 0.0
+                r_esjd_raw_std = 0.0
+                r_conf_raw_val = 0.0
+                r_conf_raw_std = 0.0
+                r_out_raw_val = 0.0
+                r_out_raw_std = 0.0
+                r_conf_val = 0.0
+                r_out_val = 0.0
+                actor_sig_val = 0.0
+                actor_mu_val = 0.0
                 acc_val = upd["acceptance"]
                 esjd_val = upd["esjd"]
                 pdisp_val = 0.0
                 a_loss = upd["actor_loss"]
                 c_loss = 0.0
+
+            if use_best_ckpt and np.isfinite(r_mean) and np.isfinite(acc_val):
+                if ema_r_rl is None:
+                    ema_r_rl = r_mean
+                    ema_acc_rl = acc_val
+                else:
+                    ema_r_rl = 0.96 * ema_r_rl + 0.04 * r_mean
+                    ema_acc_rl = 0.96 * ema_acc_rl + 0.04 * acc_val
+                if sw >= ckpt_warmup and ema_acc_rl >= 0.03 and ema_r_rl > best_actor_ema:
+                    best_actor_ema = ema_r_rl
+                    best_actor_step = sw
+                    best_actor_params = jax.tree_util.tree_map(lambda x: x.copy(), params_actor)
 
             if sw % max(1, cfg.train.n_log // 2) == 0 or sw == 1 or sw == n_sweeps:
                 e_loc_now = _eval_eloc_for_log(params_psi, state.walkers)
@@ -490,9 +553,23 @@ def run_experiment_1d(cfg: Experiment1DConfig) -> str:
                         "ESJD": esjd_val,
                         "Proposed_Disp": pdisp_val,
                         "RL_Reward": r_mean,
+                        "RL_Reward_Std": r_std,
                         "RL_Exploit": r_exploit_val,
+                        "RL_Exploit_Std": r_exploit_std,
                         "RL_Entropy": r_entropy_val,
+                        "RL_Entropy_Std": r_entropy_std,
                         "RL_Explore": r_explore_val,
+                        "RL_Explore_Std": r_explore_std,
+                        "RL_ESJD_Raw": r_esjd_raw_val,
+                        "RL_ESJD_Raw_Std": r_esjd_raw_std,
+                        "RL_Conf_Raw": r_conf_raw_val,
+                        "RL_Conf_Raw_Std": r_conf_raw_std,
+                        "RL_Out_Raw": r_out_raw_val,
+                        "RL_Out_Raw_Std": r_out_raw_std,
+                        "RL_Confinement": r_conf_val,
+                        "RL_Outward": r_out_val,
+                        "Actor_Sigma_Mean": actor_sig_val,
+                        "Actor_Mu_Abs_Mean": actor_mu_val,
                         "Actor_Loss": a_loss,
                         "Critic_Loss": c_loss,
                     }
@@ -501,9 +578,17 @@ def run_experiment_1d(cfg: Experiment1DConfig) -> str:
             if sw % max(1, cfg.train.n_print // 2) == 0 or sw == 1 or sw == n_sweeps:
                 print(
                     f"  [{phase_label} {sw:4d}/{n_sweeps}] "
-                    f"Reward={r_mean:+.4f} | Acc={acc_val:.2%} | "
-                    f"ESJD={esjd_val:.5f} | L_critic={c_loss:.4f}"
+                    f"R={r_mean:+.4f} (exp={r_exploit_val:+.3f}, ent={r_entropy_val:.3f}, exr={r_explore_val:.3f}, out={r_out_raw_val:+.3f}) | "
+                    f"Acc={acc_val:.2%} | ESJD={esjd_val:.4f} | sig={actor_sig_val:.3f} | Lc={c_loss:.4f}"
                 )
+
+        if use_best_ckpt and best_actor_params is not None:
+            params_actor = best_actor_params
+            learner.set_actor_params(best_actor_params)
+            print(
+                f"  [RL-Checkpoint] Restaurado mejor Actor del paso {best_actor_step}/{n_sweeps} "
+                f"(EMA_Reward={best_actor_ema:+.4f}, EMA_Acc_final={ema_acc_rl if ema_acc_rl is not None else 0.0:.2%})."
+            )
 
     # =========================================================================
     # EJECUCIÓN SEGÚN cfg.train.mode

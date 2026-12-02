@@ -115,8 +115,14 @@ class RL1DConfig:
     use_reward_centering: bool = True
     reward_centering_lr: float = 0.01
     cdlb_exact_entropy: bool = False
+    cdlb_per_electron: bool = False
+    w_exploit: float = 1.0
+    w_entropy: float = 1.0
+    w_explore: float = 1.0
+    w_esjd: float = 0.0
     confinement_weight: float = 0.0
     outward_drift_penalty: float = 0.0
+    rl_best_checkpoint: bool = False
     use_lr_scheduler: bool = True
     lr_scheduler_type: Literal["cosine", "exponential", "linear", "constant"] = "cosine"
     lr_warmup_steps: int = 100
@@ -393,8 +399,14 @@ def build_experiment_argparser() -> argparse.ArgumentParser:
     g_rl.add_argument("--use_reward_centering", action=argparse.BooleanOptionalAction, default=True, help="Activa centrado adaptativo de recompensa (Reward Centering, Alg. 2 de Wang et al. 2025) en TD3.")
     g_rl.add_argument("--reward_centering_lr", type=float, default=0.01, help="Tasa de aprendizaje (EMA) para la media móvil de recompensa en Reward Centering.")
     g_rl.add_argument("--cdlb_exact_entropy", action=argparse.BooleanOptionalAction, default=False, help="Si es True incluye la constante exacta +(N/2)*log(2*pi) en r_explore=-alpha*log_q_fwd de CDLB, eliminando recompensas negativas para sigma<0.606 Bohr y el colapso alpha->0.")
+    g_rl.add_argument("--cdlb_per_electron", action=argparse.BooleanOptionalAction, default=False, help="Si es True divide los términos extensivos de CDLB (r_exploit y r_explore) entre N para hacer todos los términos intensivos O(1) e invariantes con el número de electrones.")
+    g_rl.add_argument("--w_exploit", type=float, default=1.0, help="Peso independiente para el término r_exploit = alpha * Delta_log|Psi|^2 dentro de CDLB (default: 1.0).")
+    g_rl.add_argument("--w_entropy", type=float, default=1.0, help="Peso independiente para la entropía binaria de aceptación r_entropy = H_2(alpha) dentro de CDLB (default: 1.0).")
+    g_rl.add_argument("--w_explore", type=float, default=1.0, help="Peso independiente para el término de exploración r_explore = -alpha * log_q_fwd (+ const) dentro de CDLB (default: 1.0).")
+    g_rl.add_argument("--w_esjd", type=float, default=0.0, help="Peso independiente opcional para el salto cuadrático esperado por electrón clip(alpha * ||X'-X||^2 / N, 0, 25) dentro de la recompensa CDLB (default: 0.0).")
     g_rl.add_argument("--confinement_weight", type=float, default=0.0, help="Peso lambda_conf de la penalización armónica de escape rechazado -(1-alpha)*ReLU(V_trap(X')-V_trap(X)) (0.0 = desactivado).")
     g_rl.add_argument("--outward_drift_penalty", type=float, default=0.0, help="Peso lambda_out de la penalización par-simétrica a la deriva saliente ReLU(A*a_mu*tanh(sqrt(omega)*x)) (0.0 = desactivado).")
+    g_rl.add_argument("--rl_best_checkpoint", action=argparse.BooleanOptionalAction, default=False, help="Si es True conserva y restaura al final del bloque RL el mejor checkpoint del Actor por EMA de recompensa en zona sana (alpha >= 3%), previniendo colapsos tardíos de varianza.")
 
     # 6. Entrenamiento
     g_trn = parser.add_argument_group("6. Régimen y Planificación de Entrenamiento")
@@ -480,6 +492,8 @@ def _sanitize_cli_tokens(tokens: list[str]) -> list[str]:
         "staggered_critic_reset",
         "use_reward_centering",
         "cdlb_exact_entropy",
+        "cdlb_per_electron",
+        "rl_best_checkpoint",
         "use_lr_scheduler",
         "run_evaluation",
         "use_actor_in_eval",
@@ -688,8 +702,14 @@ def parse_experiment_args(argv: Optional[list[str]] = None) -> Experiment1DConfi
             use_reward_centering=args.use_reward_centering,
             reward_centering_lr=args.reward_centering_lr,
             cdlb_exact_entropy=args.cdlb_exact_entropy,
+            cdlb_per_electron=args.cdlb_per_electron,
+            w_exploit=args.w_exploit,
+            w_entropy=args.w_entropy,
+            w_explore=args.w_explore,
+            w_esjd=args.w_esjd,
             confinement_weight=args.confinement_weight,
             outward_drift_penalty=args.outward_drift_penalty,
+            rl_best_checkpoint=args.rl_best_checkpoint,
             use_lr_scheduler=args.use_lr_scheduler,
             lr_scheduler_type=args.lr_scheduler_type,
             lr_warmup_steps=args.lr_warmup_steps,
