@@ -29,25 +29,40 @@ def compute_rl_reward(
     clipped_dist = jnp.clip(disp, 0.0, max_phys_jump)
 
     # Componentes CRUDOS (sin escalar por lambda ni por pesos individuales)
-    r_exploit = alpha * log_p_diff
-    r_entropy = -alpha * jnp.log(alpha + 1e-8) - (1.0 - alpha) * jnp.log(
-        1.0 - alpha + 1e-8
-    )
-    r_explore = -alpha * log_q_fwd
-    if getattr(cfg.rl, "cdlb_exact_entropy", False):
-        # Restaura la constante exacta de normalización Gaussiana +(N/2)*log(2*pi)
-        # omitida en gaussian_log_prob (que solo cancela en MH, NO en -alpha*log_q_fwd).
-        # Garantiza entropía diferencial positiva en el rango físico y elimina el exploit alpha -> 0.
-        r_explore = r_explore + alpha * (0.5 * n_elec_f * jnp.log(2.0 * jnp.pi))
+    is_exact_1e = "cdlb_exploit_1e" in rl_info
+    if is_exact_1e:
+        # Acumuladores CDLB exactos electrón por electrón (modo single_electron):
+        # eliminan el producto cruzado bilineal mean_alpha * sum_e(Delta log p_e) que
+        # violaba la cota inferior -e^{-1} de CDLB y provocaba colapso tardío en N>=6.
+        r_exploit = rl_info["cdlb_exploit_1e"]
+        r_entropy = rl_info["cdlb_entropy_1e"]
+        r_explore = rl_info["cdlb_explore_raw_1e"]
+        if getattr(cfg.rl, "cdlb_exact_entropy", False):
+            # Cada término 1e es promedio por electrón (propuesta 1D), por lo que la
+            # constante exacta de normalización Gaussiana 1D es +0.5*log(2*pi) por electrón.
+            r_explore = r_explore + alpha * (0.5 * jnp.log(2.0 * jnp.pi))
+    else:
+        r_exploit = alpha * log_p_diff
+        r_entropy = -alpha * jnp.log(alpha + 1e-8) - (1.0 - alpha) * jnp.log(
+            1.0 - alpha + 1e-8
+        )
+        r_explore = -alpha * log_q_fwd
+        if getattr(cfg.rl, "cdlb_exact_entropy", False):
+            # Restaura la constante exacta de normalización Gaussiana +(N/2)*log(2*pi)
+            # omitida en gaussian_log_prob (que solo cancela en MH, NO en -alpha*log_q_fwd).
+            # Garantiza entropía diferencial positiva en el rango físico y elimina el exploit alpha -> 0.
+            r_explore = r_explore + alpha * (0.5 * n_elec_f * jnp.log(2.0 * jnp.pi))
 
-    if "disp_sq" in rl_info:
+    if "esjd_per_elec_1e" in rl_info:
+        r_esjd_raw = jnp.clip(rl_info["esjd_per_elec_1e"], 0.0, 25.0)
+    elif "disp_sq" in rl_info:
         r_esjd_raw = jnp.clip(alpha * (rl_info["disp_sq"] / n_elec_f), 0.0, 25.0)
     else:
         r_esjd_raw = jnp.clip(alpha * (disp ** 2), 0.0, 25.0)
 
     rtype = cfg.rl.reward_type
     if rtype == "cdlb":
-        n_div = n_elec_f if bool(getattr(cfg.rl, "cdlb_per_electron", False)) else 1.0
+        n_div = 1.0 if is_exact_1e else (n_elec_f if bool(getattr(cfg.rl, "cdlb_per_electron", False)) else 1.0)
         w_exp = float(getattr(cfg.rl, "w_exploit", 1.0))
         w_ent = float(getattr(cfg.rl, "w_entropy", 1.0))
         w_exr = float(getattr(cfg.rl, "w_explore", 1.0))
@@ -79,7 +94,12 @@ def compute_rl_reward(
     out_w = float(getattr(cfg.rl, "outward_drift_penalty", 0.0))
     omega = float(cfg.system.omega)
 
-    if ("walkers_curr" in rl_info) and ("walkers_prop" in rl_info):
+    if "r_conf_raw_1e" in rl_info:
+        r_conf_raw = rl_info["r_conf_raw_1e"]
+        if conf_w > 0.0:
+            r_confinement = conf_w * r_conf_raw
+            reward = reward + r_confinement
+    elif ("walkers_curr" in rl_info) and ("walkers_prop" in rl_info):
         w_curr = rl_info["walkers_curr"]
         w_prop = rl_info["walkers_prop"]
         v_curr = 0.5 * (omega ** 2) * jnp.mean(w_curr ** 2, axis=(-2, -1))

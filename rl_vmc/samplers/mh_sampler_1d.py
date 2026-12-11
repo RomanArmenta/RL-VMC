@@ -246,6 +246,7 @@ class MHSampler1D:
         state_feat_init = self.proposal.build_state_features(
             state.walkers, state.grad_log_psi
         )
+        omega = float(self.cfg.system.omega)
 
         def body_fn(e_idx: int, carry):
             (
@@ -257,7 +258,14 @@ class MHSampler1D:
                 esjd_sum,
                 lqf_sum,
                 lpd_sum,
-                last_aux,
+                cdlb_exp_sum,
+                cdlb_ent_sum,
+                cdlb_exr_sum,
+                conf_raw_sum,
+                sig_sum,
+                drift_sum,
+                first_action,
+                w_prop_all,
             ) = carry
             k_next, k_exp, k_prop, k_acc = jax.random.split(k_curr, 4)
             target_dtype = st.walkers.dtype
@@ -326,6 +334,18 @@ class MHSampler1D:
             disp_e_sq = disp_e ** 2
             esjd_e = alpha * disp_e_sq
 
+            # Acumuladores CDLB exactos electrón por electrón (eliminan producto cruzado bilineal)
+            cdlb_exp_e = alpha * log_p_diff
+            cdlb_ent_e = -alpha * jnp.log(alpha + 1e-8) - (1.0 - alpha) * jnp.log(
+                1.0 - alpha + 1e-8
+            )
+            cdlb_exr_e = -alpha * log_q_fwd
+            v_diff_e = 0.5 * (omega ** 2) * (w_prop_e[:, 0] ** 2 - w_curr_e[:, 0] ** 2)
+            conf_raw_e = -(1.0 - alpha) * jax.nn.relu(v_diff_e)
+
+            first_action_next = jnp.where(e_idx == 0, aux_fwd["action"], first_action)
+            w_prop_all_next = w_prop_all.at[:, e_idx, :].set(w_prop_e)
+
             st_next = SamplerState(
                 walkers=w_next,
                 log_psi=log_p_next,
@@ -340,19 +360,20 @@ class MHSampler1D:
                 esjd_sum + esjd_e,
                 lqf_sum + log_q_fwd,
                 lpd_sum + log_p_diff,
-                aux_fwd,
+                cdlb_exp_sum + cdlb_exp_e,
+                cdlb_ent_sum + cdlb_ent_e,
+                cdlb_exr_sum + cdlb_exr_e,
+                conf_raw_sum + conf_raw_e,
+                sig_sum + aux_fwd["actor_sigma"],
+                drift_sum + aux_fwd["actor_drift_mag"],
+                first_action_next,
+                w_prop_all_next,
             )
 
         bs = state.walkers.shape[0]
         zeros_b = jnp.zeros(bs, dtype=state.walkers.dtype)
         zeros_w = jnp.zeros_like(state.walkers)
-        init_aux = {
-            "residual_drift": zeros_w,
-            "scale_log": zeros_w,
-            "actor_drift_mag": zeros_b,
-            "actor_sigma": zeros_b,
-            "action": jnp.concatenate([zeros_w, zeros_w], axis=-1),
-        }
+        zeros_act = jnp.concatenate([zeros_w, zeros_w], axis=-1)
         init_carry = (
             key,
             state,
@@ -362,7 +383,14 @@ class MHSampler1D:
             zeros_b,
             zeros_b,
             zeros_b,
-            init_aux,
+            zeros_b,
+            zeros_b,
+            zeros_b,
+            zeros_b,
+            zeros_b,
+            zeros_b,
+            zeros_act,
+            zeros_w,
         )
         (
             _,
@@ -373,7 +401,14 @@ class MHSampler1D:
             esjd_sum,
             lqf_sum,
             lpd_sum,
-            last_aux,
+            cdlb_exp_sum,
+            cdlb_ent_sum,
+            cdlb_exr_sum,
+            conf_raw_sum,
+            sig_sum,
+            drift_sum,
+            first_action,
+            w_prop_all,
         ) = jax.lax.fori_loop(0, self.n_elec, body_fn, init_carry)
 
         inv_n = 1.0 / float(self.n_elec)
@@ -388,8 +423,8 @@ class MHSampler1D:
             proposed_disp=mean_pdisp,
             accepted_disp=accepted_disp,
             esjd=esjd_sum,
-            actor_drift_mag=last_aux["actor_drift_mag"],
-            actor_sigma=last_aux["actor_sigma"],
+            actor_drift_mag=drift_sum * inv_n,
+            actor_sigma=sig_sum * inv_n,
             log_q_fwd=lqf_sum,
             log_p_diff=lpd_sum,
         )
@@ -398,7 +433,7 @@ class MHSampler1D:
         )
         rl_info = {
             "state_feat": state_feat_init,
-            "action": last_aux["action"],
+            "action": first_action,
             "next_state_feat": next_state_feat,
             "log_alpha": jnp.log(jnp.clip(mean_alpha, 1e-12, 1.0)),
             "alpha": mean_alpha,
@@ -408,7 +443,12 @@ class MHSampler1D:
             "disp_sq": (mean_pdisp ** 2) * float(self.n_elec),
             "accepted": mean_acc > 0.5,
             "walkers_curr": w_init,
-            "walkers_prop": next_state.walkers,
+            "walkers_prop": w_prop_all,
+            "cdlb_exploit_1e": cdlb_exp_sum * inv_n,
+            "cdlb_entropy_1e": cdlb_ent_sum * inv_n,
+            "cdlb_explore_raw_1e": cdlb_exr_sum * inv_n,
+            "r_conf_raw_1e": conf_raw_sum * inv_n,
+            "esjd_per_elec_1e": esjd_sum * inv_n,
         }
         return next_state, stats, rl_info
 

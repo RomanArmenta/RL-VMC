@@ -123,6 +123,9 @@ class RL1DConfig:
     confinement_weight: float = 0.0
     outward_drift_penalty: float = 0.0
     rl_best_checkpoint: bool = False
+    rl_best_ckpt_min_step: int = 0
+    rl_best_ckpt_metric: Literal["reward", "esjd"] = "reward"
+    rl_best_ckpt_min_acc: float = 0.03
     use_lr_scheduler: bool = True
     lr_scheduler_type: Literal["cosine", "exponential", "linear", "constant"] = "cosine"
     lr_warmup_steps: int = 100
@@ -406,7 +409,10 @@ def build_experiment_argparser() -> argparse.ArgumentParser:
     g_rl.add_argument("--w_esjd", type=float, default=0.0, help="Peso independiente opcional para el salto cuadrático esperado por electrón clip(alpha * ||X'-X||^2 / N, 0, 25) dentro de la recompensa CDLB (default: 0.0).")
     g_rl.add_argument("--confinement_weight", type=float, default=0.0, help="Peso lambda_conf de la penalización armónica de escape rechazado -(1-alpha)*ReLU(V_trap(X')-V_trap(X)) (0.0 = desactivado).")
     g_rl.add_argument("--outward_drift_penalty", type=float, default=0.0, help="Peso lambda_out de la penalización par-simétrica a la deriva saliente ReLU(A*a_mu*tanh(sqrt(omega)*x)) (0.0 = desactivado).")
-    g_rl.add_argument("--rl_best_checkpoint", action=argparse.BooleanOptionalAction, default=False, help="Si es True conserva y restaura al final del bloque RL el mejor checkpoint del Actor por EMA de recompensa en zona sana (alpha >= 3%), previniendo colapsos tardíos de varianza.")
+    g_rl.add_argument("--rl_best_checkpoint", action=argparse.BooleanOptionalAction, default=False, help="Si es True conserva y restaura al final del bloque RL el mejor checkpoint del Actor por EMA en zona sana (alpha >= min_acc), previniendo colapsos tardíos de varianza.")
+    g_rl.add_argument("--rl_best_ckpt_min_step", type=int, default=0, help="Paso mínimo (compuerta) a partir del cual se evalúa el mejor checkpoint RL (0 = heurística legacy max(200, min(1000, n_sweeps//5))). Recomendado: 1500.")
+    g_rl.add_argument("--rl_best_ckpt_metric", type=str, default="reward", choices=["reward", "esjd"], help="Métrica suavizada (EMA) usada para seleccionar el mejor checkpoint RL: 'reward' (legacy) o 'esjd' (máxima mezcla física con recompensa > 0 y aceptación >= min_acc).")
+    g_rl.add_argument("--rl_best_ckpt_min_acc", type=float, default=0.03, help="Tasa mínima de aceptación suavizada (EMA) requerida para aceptar un checkpoint RL (default: 0.03).")
 
     # 6. Entrenamiento
     g_trn = parser.add_argument_group("6. Régimen y Planificación de Entrenamiento")
@@ -710,6 +716,9 @@ def parse_experiment_args(argv: Optional[list[str]] = None) -> Experiment1DConfi
             confinement_weight=args.confinement_weight,
             outward_drift_penalty=args.outward_drift_penalty,
             rl_best_checkpoint=args.rl_best_checkpoint,
+            rl_best_ckpt_min_step=args.rl_best_ckpt_min_step,
+            rl_best_ckpt_metric=args.rl_best_ckpt_metric,
+            rl_best_ckpt_min_acc=args.rl_best_ckpt_min_acc,
             use_lr_scheduler=args.use_lr_scheduler,
             lr_scheduler_type=args.lr_scheduler_type,
             lr_warmup_steps=args.lr_warmup_steps,

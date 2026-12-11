@@ -445,12 +445,22 @@ def run_experiment_1d(cfg: Experiment1DConfig) -> str:
             return
 
         use_best_ckpt = bool(getattr(cfg.rl, "rl_best_checkpoint", False))
-        best_actor_ema = -float("inf")
+        ckpt_metric = str(getattr(cfg.rl, "rl_best_ckpt_metric", "reward"))
+        ckpt_min_acc = float(getattr(cfg.rl, "rl_best_ckpt_min_acc", 0.03))
+        ckpt_min_step_cfg = int(getattr(cfg.rl, "rl_best_ckpt_min_step", 0))
+        best_actor_score = -float("inf")
+        best_actor_r_ema = -float("inf")
+        best_actor_esjd_ema = 0.0
         best_actor_params = None
         best_actor_step = 0
         ema_r_rl: float | None = None
         ema_acc_rl: float | None = None
-        ckpt_warmup = max(200, min(1000, n_sweeps // 5))
+        ema_esjd_rl: float | None = None
+        ckpt_warmup = (
+            min(ckpt_min_step_cfg, max(1, n_sweeps - 1))
+            if ckpt_min_step_cfg > 0
+            else max(200, min(1000, n_sweeps // 5))
+        )
 
         for sw in range(1, n_sweeps + 1):
             global_step += 1
@@ -526,15 +536,23 @@ def run_experiment_1d(cfg: Experiment1DConfig) -> str:
                 a_loss = upd["actor_loss"]
                 c_loss = 0.0
 
-            if use_best_ckpt and np.isfinite(r_mean) and np.isfinite(acc_val):
+            if use_best_ckpt and np.isfinite(r_mean) and np.isfinite(acc_val) and np.isfinite(esjd_val):
                 if ema_r_rl is None:
                     ema_r_rl = r_mean
                     ema_acc_rl = acc_val
+                    ema_esjd_rl = esjd_val
                 else:
                     ema_r_rl = 0.96 * ema_r_rl + 0.04 * r_mean
                     ema_acc_rl = 0.96 * ema_acc_rl + 0.04 * acc_val
-                if sw >= ckpt_warmup and ema_acc_rl >= 0.03 and ema_r_rl > best_actor_ema:
-                    best_actor_ema = ema_r_rl
+                    ema_esjd_rl = 0.96 * ema_esjd_rl + 0.04 * esjd_val
+                cand_score = ema_esjd_rl if ckpt_metric == "esjd" else ema_r_rl
+                healthy = (ema_acc_rl >= ckpt_min_acc) and (
+                    (ema_r_rl > 0.0) if ckpt_metric == "esjd" else True
+                )
+                if sw >= ckpt_warmup and healthy and cand_score > best_actor_score:
+                    best_actor_score = cand_score
+                    best_actor_r_ema = ema_r_rl
+                    best_actor_esjd_ema = ema_esjd_rl
                     best_actor_step = sw
                     best_actor_params = jax.tree_util.tree_map(lambda x: x.copy(), params_actor)
 
@@ -587,7 +605,9 @@ def run_experiment_1d(cfg: Experiment1DConfig) -> str:
             learner.set_actor_params(best_actor_params)
             print(
                 f"  [RL-Checkpoint] Restaurado mejor Actor del paso {best_actor_step}/{n_sweeps} "
-                f"(EMA_Reward={best_actor_ema:+.4f}, EMA_Acc_final={ema_acc_rl if ema_acc_rl is not None else 0.0:.2%})."
+                f"(metric={ckpt_metric}, EMA_Score={best_actor_score:+.4f}, "
+                f"EMA_Reward={best_actor_r_ema:+.4f}, EMA_ESJD={best_actor_esjd_ema:.4f}, "
+                f"EMA_Acc_final={ema_acc_rl if ema_acc_rl is not None else 0.0:.2%})."
             )
 
     # =========================================================================
